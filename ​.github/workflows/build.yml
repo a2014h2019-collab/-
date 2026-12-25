@@ -1,0 +1,87 @@
+name: Build Last Bulb (Windows & Android)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2 via vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: master
+          vcpkgTriplet: x64-windows
+
+      - name: Install SDL2 package
+        run: vcpkg install sdl2:x64-windows
+
+      - name: Configure CMake
+        run: >
+          cmake -B build-win
+          -DCMAKE_TOOLCHAIN_FILE=${{ env.VCPKG_ROOT }}/scripts/buildsystems/vcpkg.cmake
+          -DVCPKG_TARGET_TRIPLET=x64-windows
+
+      - name: Build Windows binary
+        run: cmake --build build-win --config Release
+
+      - name: Collect EXE and SDL2.dll
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Get-ChildItem -Path build-win -Recurse -Filter "*.exe" | Copy-Item -Destination dist-win
+          Get-ChildItem -Path build-win -Recurse -Filter "SDL2.dll" | Copy-Item -Destination dist-win
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: last-bulb-windows-x64
+          path: dist-win/
+
+  build-android-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install CMake & Ninja
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+
+      - name: Download SDL2 source for Android NDK
+        run: |
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz -o sdl2.tar.gz
+          tar -xzf sdl2.tar.gz
+
+      - name: Build SDL2 & Game shared lib (arm64-v8a)
+        run: |
+          NDK=$ANDROID_NDK_ROOT
+          cmake -S SDL2-2.30.9 -B build-sdl2-android \
+            -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DSDL_SHARED=ON \
+            -DSDL_STATIC=OFF
+          cmake --build build-sdl2-android
+
+          mkdir -p dist-android/arm64-v8a
+          cp build-sdl2-android/libSDL2.so dist-android/arm64-v8a/
+
+          $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang \
+            -shared -fPIC \
+            -ISDL2-2.30.9/include \
+            src/last_bulb.c \
+            -Lbuild-sdl2-android -lSDL2 -lm -llog \
+            -o dist-android/arm64-v8a/libmain.so
+
+      - name: Upload Android Native Libs Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: last-bulb-android-arm64
+          path: dist-android/
